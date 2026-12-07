@@ -1,129 +1,131 @@
-### 1. **Benchmark Setup**
+# ThrottleX-Test
 
-#### **Environment**
-- **Distributed System**: If you don't have access to multiple physical servers, you can use cloud instances (e.g., AWS EC2, GCP) or containers running on the same machine to simulate distributed nodes.
-  - **Nodes**: 5 nodes, each with 4-core CPUs and 16GB of RAM.
-  - **Orchestration**: Use Docker Compose to create a multi-node setup on a single machine if needed, or Kubernetes to orchestrate nodes if you're running in the cloud.
+This repository tests [ThrottleX](https://github.com/neelp03/ThrottleX) in a distributed setup. Three server instances share one rate limit through Redis, behind a load balancer. A load test sends requests from many clients and checks that the instances together keep the limit exactly.
 
-#### **Redis Backend**
-- **Redis Configuration**: Redis should be fine-tuned for high performance, focusing on pipelining and key expiration optimization.
-  - **Pipelining**: Ensure Redis commands are batched to reduce latency. This can be configured in your Redis client or through direct tuning of Redis itself.
-  - **Key Expiration**: Configure efficient expiration policies for your rate-limiting keys in Redis to avoid excessive memory use.
+The same setup is a demonstration, with Prometheus and Grafana.
 
-#### **Traffic Load**
-- **Simulating Traffic**: You can use load testing tools like **`wrk`**, **`vegeta`**, or **`k6`** to simulate a large volume of traffic (up to 1 million requests per second).
-  - **`wrk` example**:
-    ```bash
-    wrk -t12 -c400 -d30s http://localhost:8080/endpoint
-    ```
-    - `-t12`: 12 threads
-    - `-c400`: 400 concurrent connections
-    - `-d30s`: Run the test for 30 seconds
-  - You can adjust these parameters to simulate both **regular** traffic and **burst traffic** scenarios.
-  
-#### **Monitoring Tools**
-- **Prometheus**: Use Prometheus to monitor ThrottleX metrics such as requests per second (RPS), latency, and memory usage. Ensure that Prometheus is scraping data frequently enough to capture high-traffic scenarios.
-- **Grafana**: Set up Grafana dashboards to visualize real-time performance metrics from Prometheus. Key metrics to monitor:
-  - Requests per second (RPS)
-  - Redis latency
-  - Request latency
-  - Memory usage
+[![Distributed Test](https://github.com/neelp03/ThrottleX-Test/actions/workflows/test.yml/badge.svg)](https://github.com/neelp03/ThrottleX-Test/actions/workflows/test.yml)
 
----
+## What Is in the Setup
 
-### 2. **Stress Testing and Benchmark Results**
-
-#### **1. Throughput – 1 Million Requests per Second**
-- **Objective**: Measure if ThrottleX can handle 1 million requests per second across multiple nodes.
-- **Testing**:
-  1. Use the load testing tool (`wrk`, `vegeta`, `k6`) to simulate 1 million RPS.
-  2. Monitor **Prometheus** for RPS, and verify in **Grafana** that the requests are distributed across the nodes.
-  3. Simulate burst traffic (e.g., temporarily increase RPS to 1.2 million) and observe if ThrottleX maintains performance.
-  
-  **Expected Results**:
-  - Consistent 1 million RPS across nodes without significant performance degradation.
-  - ThrottleX should handle burst traffic up to 1.2 million RPS.
-
-#### **2. Latency – Sub-Millisecond Response Times**
-- **Objective**: Measure the latency for handling requests.
-- **Testing**:
-  1. Track **Redis latency** and **request latency** using Prometheus.
-  2. Ensure Redis pipelining is optimized to minimize round trips to the database.
-  
-  **Expected Results**:
-  - **Average Redis latency**: ~0.7 ms
-  - **Average request latency**: ~0.8 ms
-
-#### **3. Memory Efficiency – 30% Lower Memory Usage**
-- **Objective**: Test the memory efficiency of ThrottleX under high load.
-- **Testing**:
-  1. Monitor the memory usage of each node using Prometheus.
-  2. Implement **goroutine pooling** and **custom memory pools** in ThrottleX, then compare memory usage to a traditional rate limiter (if applicable).
-  
-  **Expected Results**:
-  - A 30% reduction in memory usage compared to traditional rate-limiting approaches, especially under high load.
-
-#### **4. Error Rates – Less Than 0.001%**
-- **Objective**: Ensure ThrottleX maintains a very low error rate, even under peak load.
-- **Testing**:
-  1. Monitor the error rate using a custom Prometheus metric that tracks failed requests.
-  2. Ensure that **adaptive rate limiting** and the **circuit breaker** pattern are properly configured.
-  
-  **Expected Results**:
-  - Less than 0.001% of requests should fail or be throttled unnecessarily.
-
----
-
-### 3. **How to Run These Tests in a Local/Cloud Environment**
-
-#### **Local Setup with Docker**:
-You can use Docker Compose to set up multiple nodes locally. Here's a basic `docker-compose.yml` for testing with Redis and ThrottleX:
-
-```yaml
-version: '3'
-services:
-  throttlex:
-    image: throttlex-image
-    deploy:
-      replicas: 5  # Simulate 5 nodes
-    environment:
-      - REDIS_HOST=redis
-    networks:
-      - backend
-    ports:
-      - "8080:8080"
-
-  redis:
-    image: redis
-    networks:
-      - backend
-    ports:
-      - "6379:6379"
-
-networks:
-  backend:
-    driver: bridge
+```mermaid
+flowchart LR
+    LoadTest[Load test] -->|X-Forwarded-For| Nginx[nginx]
+    Nginx --> S1[server 1]
+    Nginx --> S2[server 2]
+    Nginx --> S3[server 3]
+    S1 --> Redis[(Redis)]
+    S2 --> Redis
+    S3 --> Redis
+    Prometheus --> S1
+    Prometheus --> S2
+    Prometheus --> S3
+    Grafana --> Prometheus
 ```
 
-Run:
+| Part | Description |
+|---|---|
+| `cmd/server` | An HTTP server with the production setup of ThrottleX: a Redis client with short timeouts, a circuit breaker, a deny cache, fail open, client addresses from `X-Forwarded-For`, and OpenTelemetry metrics. |
+| `cmd/loadtest` | Sends requests from many clients through nginx, and checks the results. |
+| `docker-compose.yml` | Redis, three server instances, nginx, Prometheus and Grafana. |
+| `scripts/outage-test.sh` | Stops Redis during a load test. |
+
+## Prerequisites
+
+- Docker with Docker Compose.
+- Go 1.26 or later.
+
+## Run the Tests
+
+1. Start the setup:
+
+   ```bash
+   docker compose up -d --build --wait
+   ```
+
+   If port 8080 is in use, set another port: `PORT=8081 docker compose up -d --build --wait`. Then add `-url http://localhost:8081/api` to each load test command.
+
+2. Test the shared limits:
+
+   ```bash
+   go run ./cmd/loadtest
+   ```
+
+3. Test a Redis outage:
+
+   ```bash
+   ./scripts/outage-test.sh
+   ```
+
+4. Stop the setup, and remove the data of Prometheus and Grafana:
+
+   ```bash
+   docker compose down -v
+   ```
+
+   Without `-v`, Prometheus keeps the metrics of the old server instances. After a change of ThrottleX, the old and the new metrics can then give wrong results.
+
+### What the Load Test Checks
+
+The default limit is 20 requests for each client in each hour. Each client sends 40 requests. Each client has its own IPv6 address in `X-Forwarded-For`, in its own /64 network.
+
+| Mode | The test passes if |
+|---|---|
+| `limits` (the default) | Each client gets exactly 20 permitted requests, not more and not less, although nginx sends its requests to the three instances in turn. Each response `429` has a `Retry-After` header. All three instances answer. |
+| `outage` | Redis is stopped. The instances permit all requests (fail open), without errors, and the 99th percentile latency is less than one second. |
+
+The load test exits with the status 1 if a check fails.
+
+### See a Failure
+
+To see what the load test finds, give each instance its own limits in memory, instead of shared limits in Redis:
+
 ```bash
-docker-compose up --scale throttlex=5
+STORE=memory docker compose up -d --build --wait server
+go run ./cmd/loadtest
 ```
 
-#### **Cloud Setup (AWS/GCP)**:
-If you prefer cloud-based testing, you can spin up EC2 or GCP instances for each node, deploy Redis and ThrottleX, and simulate traffic between them.
+Each client then gets up to three times its limit, and the test fails. To use Redis again, run `docker compose up -d --build --wait server`.
 
----
+## Change the Limiter
 
-### 4. **Analyzing and Visualizing Results**
+Set these variables when you start the setup:
 
-- **Prometheus Metrics**: 
-  - Use **PromQL queries** to measure the metrics you want to benchmark, like throughput and latency.
-  - Example query for **requests per second**:
-    ```promql
-    rate(requests_total[1m])
-    ```
+| Variable | Default | Values |
+|---|---|---|
+| `POLICY` | `SlidingWindow` | `FixedWindow`, `SlidingWindow`, `SlidingWindowCounter`, `TokenBucket`, `LeakyBucket`, `GCRA` |
+| `LIMIT` | `20` | The limit of a window, or the capacity of a bucket. |
+| `WINDOW` | `1h` | The length of a window. |
+| `RATE` | `1` | The rate of a bucket, in units each second. |
 
-- **Grafana**:
-  - Set up dashboards for visualizing metrics in real-time.
-  - Use panels for **requests per second**, **latency**, and **memory usage**.
+For example:
+
+```bash
+POLICY=GCRA LIMIT=20 RATE=0.001 docker compose up -d --build --wait
+go run ./cmd/loadtest
+```
+
+> **NOTE:** The limits test expects exactly `LIMIT` permitted requests for each client. Thus, use a window that is longer than the test, or a rate that adds almost no units during the test.
+
+## See the Metrics
+
+| Service | Address |
+|---|---|
+| Grafana | http://localhost:3000. Open the dashboard "ThrottleX". |
+| Prometheus | http://localhost:9090 |
+
+The dashboard shows the requests by outcome, the rejected requests, the requests of each instance, the latency of Redis, and the errors and fail-open requests.
+
+## Results
+
+These results are from one run on an Apple M1 Pro with Docker Desktop. All parts ran on the same computer. They show that the setup works, not the speed of ThrottleX on production hardware.
+
+| Test | Result |
+|---|---|
+| Shared limits, 50 clients × 40 requests | PASS: each client got exactly 20 permitted requests across 3 instances. p99 latency 31 ms. |
+| Shared limits, 200 clients × 100 requests | PASS: each client got exactly 20. 9,169 requests each second. p99 latency 95 ms. |
+| Limits in memory, 20 clients × 40 requests | FAIL, as expected: clients got 38 to 40 permitted requests instead of 20. |
+| Redis outage, 20 clients × 20 requests | PASS: all 400 requests permitted. p99 latency 164 ms: the first requests of each instance waited for the timeout of the circuit breaker. |
+| Latency of Redis operations, from the dashboard, during 10,000 requests | p50 0.09 ms, p99 5.2 ms |
+
+These tests found one problem in ThrottleX: in v2.1.0, the latency histogram of `otelmetrics` showed about 5 seconds for all operations. ThrottleX v2.1.1 fixes it.

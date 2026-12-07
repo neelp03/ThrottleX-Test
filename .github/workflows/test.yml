@@ -1,0 +1,54 @@
+name: Distributed Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Each week, to find problems in new releases of ThrottleX and of the servers
+    - cron: '0 6 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Build
+        run: go vet ./...
+
+      - name: Start the Stack
+        run: docker compose up -d --build --wait
+
+      - name: Test the Shared Limits
+        run: go run ./cmd/loadtest -clients 200 -requests 50
+
+      - name: Test that the Load Test Finds Limits That Are Not Shared
+        run: |
+          STORE=memory docker compose up -d --build --wait server
+          if go run ./cmd/loadtest -clients 20; then
+            echo "The load test did not find the limits that are not shared." >&2
+            exit 1
+          fi
+          docker compose up -d --build --wait server
+
+      - name: Test a Redis Outage
+        run: ./scripts/outage-test.sh
+
+      - name: Show the Logs
+        if: failure()
+        run: docker compose logs --tail 100
+
+      - name: Stop the Stack
+        if: always()
+        run: docker compose down -v

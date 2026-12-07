@@ -1,12 +1,10 @@
 global:
-  scrape_interval: 1s  # Reduce the scrape interval to 1 second
-
+  scrape_interval: 5s
 
 scrape_configs:
-  - job_name: 'prometheus'
-    static_configs:
-      - targets: ['localhost:9090']  # Scrape Prometheus itself
-
-  - job_name: 'throttlex'
-    static_configs:
-      - targets: ['host.docker.internal:2112']  # Scrape Go app's metrics
+  # Find all instances of the service "server" through the Docker DNS
+  - job_name: throttlex
+    dns_sd_configs:
+      - names: ["server"]
+        type: A
+        port: 8080
